@@ -29,6 +29,7 @@ pub const I_COPY: &str = "\u{f0c5}";
 pub const I_CHECK: &str = "\u{f00c}";
 pub const I_PEN: &str = "\u{f303}";
 pub const I_LOCK: &str = "\u{f023}";
+pub const I_UNLOCK: &str = "\u{f3c1}";
 pub const I_LAYERS: &str = "\u{f5fd}";
 pub const I_GRID: &str = "\u{f00a}";
 pub const I_KEYBOARD: &str = "\u{f11c}";

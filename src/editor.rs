@@ -983,7 +983,7 @@ impl Editor {
             } else {
                 (p.muted, "Sperren: schützt vor Überschreiben und Löschen")
             };
-            if act(ui, &p, slot(r, ACTS, 1), id("lock"), theme::I_LOCK, lock_color, lock_tip).clicked() {
+            if act(ui, &p, slot(r, ACTS, 1), id("lock"), if locked { theme::I_LOCK } else { theme::I_UNLOCK }, lock_color, lock_tip).clicked() {
                 action = Some((i, PresetAction::ToggleLock));
             }
             if hovered || active {
