@@ -746,7 +746,11 @@ impl Editor {
             None => Head::Plain,
         };
         let mut pick_image = false;
-        group(ui, &s.p, icon, title, head, |ui, _| layer_rows(ui, s, &mut layer, &mut pick_image));
+        let mut to_all = false;
+        let several = self.config.crosshair.layers.len() > 1;
+        group(ui, &s.p, icon, title, head, |ui, _| {
+            layer_rows(ui, s, &mut layer, &mut pick_image, several.then_some(&mut to_all))
+        });
         if s.locked {
             return;
         }
@@ -754,6 +758,10 @@ impl Editor {
             && *slot != layer
         {
             *slot = layer;
+        }
+        if to_all && let Some(color) = self.config.crosshair.layers.get_mut(selected).and_then(layer_color_mut).cloned() {
+            apply_color_to_all(&mut self.config.crosshair.layers, &color);
+            self.note("Farbe auf alle Ebenen übertragen");
         }
         if pick_image {
             self.pick_image();
@@ -780,11 +788,12 @@ impl Editor {
     }
 }
 
-fn layer_rows(ui: &mut Ui, s: Skin, layer: &mut Layer, pick_image: &mut bool) {
+/// `to_all` is `Some` when there are several layers: the colour row then offers "auf alle".
+fn layer_rows(ui: &mut Ui, s: Skin, layer: &mut Layer, pick_image: &mut bool, to_all: Option<&mut bool>) {
     let p = s.p;
     match layer {
         Layer::Cross(l) => {
-            color_row(ui, s, "Farbe", &mut l.color);
+            color_row(ui, s, "Farbe", &mut l.color, to_all);
             match &mut l.vertical_length {
                 None => int_row(ui, s, "Länge", &mut l.length, 0..=40, LIMIT_LENGTH),
                 Some(vertical) => {
@@ -805,18 +814,18 @@ fn layer_rows(ui: &mut Ui, s: Skin, layer: &mut Layer, pick_image: &mut bool) {
             outline_rows(ui, s, &mut l.outline);
         }
         Layer::Dot(l) => {
-            color_row(ui, s, "Farbe", &mut l.color);
+            color_row(ui, s, "Farbe", &mut l.color, to_all);
             int_row(ui, s, "Größe", &mut l.size, 1..=16, LIMIT_DOT);
             outline_rows(ui, s, &mut l.outline);
         }
         Layer::Circle(l) => {
-            color_row(ui, s, "Farbe", &mut l.color);
+            color_row(ui, s, "Farbe", &mut l.color, to_all);
             int_row(ui, s, "Radius", &mut l.radius, 1..=60, LIMIT_RADIUS);
             int_row(ui, s, "Dicke", &mut l.thickness, 1..=8, LIMIT_THICKNESS);
             outline_rows(ui, s, &mut l.outline);
         }
         Layer::Chevron(l) => {
-            color_row(ui, s, "Farbe", &mut l.color);
+            color_row(ui, s, "Farbe", &mut l.color, to_all);
             int_row(ui, s, "Größe", &mut l.size, 2..=40, LIMIT_CHEVRON);
             int_row(ui, s, "Dicke", &mut l.thickness, 1..=8, (1, 16));
             int_row(ui, s, "Winkel", &mut l.angle, 20..=160, LIMIT_ANGLE);
@@ -860,7 +869,7 @@ fn outline_rows(ui: &mut Ui, s: Skin, outline: &mut Outline) {
     switch_row(ui, s, "Umriss", &mut outline.enabled, Some(&note));
     if outline.enabled {
         int_row(ui, s, "Umrissbreite", &mut outline.thickness, 1..=4, LIMIT_OUTLINE);
-        color_row(ui, s, "Umrissfarbe", &mut outline.color);
+        color_row(ui, s, "Umrissfarbe", &mut outline.color, None);
     }
 }
 
@@ -1687,14 +1696,26 @@ fn signed_row(ui: &mut Ui, s: Skin, label: &str, value: &mut i32, range: std::op
 }
 
 /// Label, 16 px swatch and hex code. A click opens the colour picker with a hex field.
-fn color_row(ui: &mut Ui, s: Skin, label: &str, value: &mut String) {
+/// With `to_all`, a button at the right edge asks to give every layer this colour.
+fn color_row(ui: &mut Ui, s: Skin, label: &str, value: &mut String, to_all: Option<&mut bool>) {
     let p = s.p;
     let r = row(ui);
     let cy = r.center().y;
     let label_rect = row_label(ui, r, label, &p);
     let x0 = label_rect.right().max(r.left() + LABEL_W) + GAP;
     let swatch = Rect::from_min_size(Pos2::new(x0, cy - 8.0), Vec2::splat(16.0));
-    let area = Rect::from_min_max(Pos2::new(x0 - 4.0, cy - 11.0), Pos2::new(r.right(), cy + 11.0));
+    let mut right = r.right();
+    if let Some(flag) = to_all
+        && !s.locked
+    {
+        let button = slot(r, 1, 0);
+        let id = ui.scope_id().with(("color-all", label));
+        if act(ui, &p, button, id, theme::I_LAYERS, p.muted, "Diese Farbe auf alle Ebenen übertragen").clicked() {
+            *flag = true;
+        }
+        right = button.left() - 4.0;
+    }
+    let area = Rect::from_min_max(Pos2::new(x0 - 4.0, cy - 11.0), Pos2::new(right, cy + 11.0));
     let id = ui.scope_id().with(("color", label));
     let response = ui.interact(area, id, if s.locked { Sense::hover() } else { Sense::click() });
     let painter = ui.painter().clone();
@@ -1902,6 +1923,17 @@ fn layer_meta(layer: &Layer) -> String {
     }
 }
 
+/// Gives every layer with a colour the RGB of `color`; each layer keeps its own transparency.
+fn apply_color_to_all(layers: &mut [Layer], color: &str) {
+    let Some(src) = Rgba::parse(color) else { return };
+    for layer in layers {
+        if let Some(c) = layer_color_mut(layer) {
+            let a = Rgba::parse(c).map_or(255, |old| old.a);
+            *c = Rgba { a, ..src }.to_hex();
+        }
+    }
+}
+
 fn layer_color_mut(layer: &mut Layer) -> Option<&mut String> {
     match layer {
         Layer::Cross(l) => Some(&mut l.color),
@@ -2027,5 +2059,17 @@ mod tests {
         assert_eq!(hotkey_text(egui::Key::Num5, egui::Modifiers::NONE).unwrap(), "5");
         assert_eq!(hotkey_text(egui::Key::PageUp, egui::Modifiers::NONE).unwrap(), "PageUp");
         assert!(hotkey_text(egui::Key::Space, egui::Modifiers::NONE).is_err());
+    }
+
+    #[test]
+    fn color_to_all_keeps_each_alpha() {
+        let mut layers = vec![
+            Layer::Cross(CrossLayer { color: "#FFFFFF69".into(), ..CrossLayer::default() }),
+            Layer::Dot(DotLayer { color: "#FFFFFF".into(), ..DotLayer::default() }),
+            Layer::Image(ImageLayer::default()),
+        ];
+        apply_color_to_all(&mut layers, "#E90000");
+        assert!(matches!(&layers[0], Layer::Cross(l) if l.color == "#E9000069"));
+        assert!(matches!(&layers[1], Layer::Dot(l) if l.color == "#E90000"));
     }
 }
