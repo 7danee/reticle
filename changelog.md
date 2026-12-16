@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 ### Added
 - **Meine Crosshairs:** Im Reiter Presets stehen deine gespeicherten Crosshairs als Liste: Klick übernimmt, mit Symbolen überschreiben, umbenennen und löschen (mit Rückfrage). Das gerade aktive ist hervorgehoben. Die mitgelieferten Presets stehen darunter unter „Vorlagen“.
