@@ -3,3 +3,11 @@
 # planning notes stay local
 /concept.md
 /todo.md
+# claude workflow stays local
+/CLAUDE.md
+/LIESMICH.md
+/_instructions/
+/projects/
+/backups/
+/tools/
+/.claude/
