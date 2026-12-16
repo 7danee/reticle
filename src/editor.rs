@@ -1157,6 +1157,16 @@ impl Editor {
             ui.checkbox(&mut self.config.warn_fullscreen, "Hinweis bei exklusivem Vollbild")
                 .on_hover_text("Meldet einmal je Spiel, wenn es im exklusiven Vollbild läuft. Dort ist kein Overlay sichtbar; im Spiel auf „Randloses Fenster“ stellen.");
             ui.end_row();
+            ui.label("Updates");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.config.update_check, "beim Start und täglich prüfen");
+                ui.label(
+                    RichText::new(format!("Version {} · fragt nur GitHub nach der neuesten Version", env!("CARGO_PKG_VERSION")))
+                        .size(10.5)
+                        .color(p.muted),
+                );
+            });
+            ui.end_row();
             ui.label("Stream");
             ui.checkbox(&mut self.config.hide_from_capture, "in Aufnahmen verstecken");
             ui.end_row();

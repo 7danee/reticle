@@ -13,6 +13,7 @@ mod render;
 mod share;
 mod theme;
 mod tray;
+mod update;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -83,6 +84,10 @@ fn main() {
     unsafe {
         // Physical pixels everywhere, so the crosshair lands on the exact screen center.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    // The update helper runs next to the background process, so it must not take its mutex.
+    if std::env::args().skip(1).any(|a| a == "--check-update") {
+        std::process::exit(update::run_check());
     }
     if std::env::args().skip(1).any(|a| a == "--editor") {
         run_editor();

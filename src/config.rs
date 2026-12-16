@@ -27,6 +27,10 @@ pub struct Config {
     pub only_in_games: bool,
     /// Notify once per game when it runs in exclusive fullscreen, where overlays are hidden.
     pub warn_fullscreen: bool,
+    /// Ask GitHub for a newer release at start and every 24 h (in a short-lived helper process).
+    pub update_check: bool,
+    /// Version the user was already told about, e.g. "0.8.0". Empty = none.
+    pub update_notified: String,
     pub editor_theme: Theme,
     /// Behaviour of the default profile when aiming (right mouse button).
     pub aim: AimMode,
@@ -47,6 +51,8 @@ impl Default for Config {
             hide_from_capture: false,
             only_in_games: false,
             warn_fullscreen: true,
+            update_check: true,
+            update_notified: String::new(),
             editor_theme: Theme::Dark,
             aim: AimMode::Off,
             crosshair: Crosshair::default(),
@@ -665,6 +671,13 @@ pub fn builtin_presets() -> Vec<Preset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_config_enables_update_check() {
+        let config: Config = serde_json::from_str(r#"{"toggle_hotkey":"F9"}"#).unwrap();
+        assert!(config.update_check);
+        assert!(config.update_notified.is_empty());
+    }
 
     #[test]
     fn parses_colors() {

@@ -39,11 +39,14 @@ use crate::overlay::{self, Overlay};
 use crate::process;
 use crate::render;
 use crate::tray::Tray;
+use crate::update;
 
 /// Window class of the control window. The editor finds it to request a reload.
 pub const CONTROL_CLASS: PCWSTR = w!("reticle_control");
 /// Posted by the editor after it saved the config.
 pub const WM_RELOAD: u32 = WM_APP + 2;
+/// Posted by the `--check-update` helper: wParam = packed newer version (see `update::pack`).
+pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const HOTKEY_TOGGLE: i32 = 1;
@@ -54,6 +57,14 @@ const AIM_MS: u32 = 15;
 /// One-shot checks for exclusive fullscreen after a program comes to the front.
 const TIMER_FULLSCREEN: usize = 3;
 const FULLSCREEN_CHECKS_MS: [u32; 2] = [3_000, 12_000];
+/// One-shot: runs the update helper 60 s after start, then every 24 h.
+const TIMER_UPDATE: usize = 4;
+const UPDATE_FIRST_MS: u32 = 60_000;
+const UPDATE_EVERY_MS: u32 = 24 * 60 * 60 * 1000;
+/// Balloon click (legacy tray protocol, WM_USER + 5).
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
+const NIN_BALLOONHIDE: u32 = 0x0403;
+const NIN_BALLOONTIMEOUT: u32 = 0x0404;
 
 const MENU_EDITOR: usize = 1;
 const MENU_TOGGLE: usize = 2;
@@ -61,6 +72,7 @@ const MENU_CAPTURE: usize = 3;
 const MENU_EDIT: usize = 4;
 const MENU_FOLDER: usize = 5;
 const MENU_QUIT: usize = 6;
+const MENU_UPDATE: usize = 7;
 /// Items of the "Crosshair wählen" submenu: `MENU_PRESET_BASE` + index in presets.json.
 const MENU_PRESET_BASE: usize = 100;
 
@@ -104,6 +116,27 @@ struct App {
     fullscreen_checks_left: usize,
     /// Programs already warned about in this session (lowercase file names).
     fullscreen_warned: HashSet<String>,
+    /// Newer version found by the helper, e.g. "0.8.0".
+    update_available: Option<String>,
+    /// The last tray balloon was the update hint (a click on it opens the release page).
+    update_balloon: bool,
+    update_timer: bool,
+}
+
+/// Starts the update helper: its own process, no window, no inherited handles.
+fn spawn_update_check() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .arg("--check-update")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
 }
 
 /// Starts the settings window as its own process.
@@ -165,12 +198,16 @@ pub fn run() -> Result<()> {
         game_monitor: None,
         fullscreen_checks_left: 0,
         fullscreen_warned: HashSet::new(),
+        update_available: None,
+        update_balloon: false,
+        update_timer: false,
     };
     app.tray.add();
     app.apply(None);
     app.on_foreground(unsafe { GetForegroundWindow() });
     app.sync_visibility();
     app.update_tray();
+    app.update_update_timer();
     if let Some(e) = load_error {
         app.tray.notify("Config fehlerhaft", &format!("{e}\nStandard-Crosshair ist aktiv."), true);
     } else if first_start {
@@ -323,6 +360,7 @@ impl App {
         self.update_aim_timer();
         self.sync_visibility();
         self.update_tray();
+        self.update_update_timer();
     }
 
     fn on_foreground(&mut self, hwnd: HWND) {
@@ -531,6 +569,56 @@ impl App {
         self.apply(Some(&previous));
     }
 
+
+    /// Arms the update check once (60 s after start) while it is on; kills it when switched off.
+    fn update_update_timer(&mut self) {
+        if self.config.update_check == self.update_timer {
+            return;
+        }
+        unsafe {
+            if self.config.update_check {
+                SetTimer(Some(self.control), TIMER_UPDATE, UPDATE_FIRST_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.control), TIMER_UPDATE);
+            }
+        }
+        self.update_timer = self.config.update_check;
+    }
+
+    /// Timer tick: start the helper and re-arm for 24 h.
+    fn run_update_check(&mut self) {
+        if !self.config.update_check {
+            unsafe {
+                let _ = KillTimer(Some(self.control), TIMER_UPDATE);
+            }
+            self.update_timer = false;
+            return;
+        }
+        spawn_update_check();
+        unsafe {
+            SetTimer(Some(self.control), TIMER_UPDATE, UPDATE_EVERY_MS, None);
+        }
+    }
+
+    /// The helper found a newer release: remember it and tell the user once per version.
+    fn on_update_found(&mut self, packed: usize) {
+        let (major, minor, patch) = update::unpack(packed);
+        let version = format!("{major}.{minor}.{patch}");
+        if self.update_available.as_deref() != Some(version.as_str()) {
+            self.update_available = Some(version.clone());
+        }
+        if self.config.update_notified == version {
+            return;
+        }
+        self.tray.notify(&format!("reticle {version} ist da"), "Im Tray-Menü unter „Update herunterladen“.", false);
+        self.update_balloon = true;
+        self.config.update_notified = version;
+        if let Err(e) = config::save(&self.config) {
+            self.tray.notify("Speichern fehlgeschlagen", &e, true);
+            self.update_balloon = false;
+        }
+        self.config_stamp = config_stamp();
+    }
     fn toggle_capture(&mut self) {
         let previous = self.config.clone();
         self.config.hide_from_capture = !self.config.hide_from_capture;
@@ -539,6 +627,12 @@ impl App {
         }
         self.config_stamp = config_stamp();
         self.apply(Some(&previous));
+    }
+}
+
+fn open_url(hwnd: HWND, url: &str) {
+    unsafe {
+        ShellExecuteW(Some(hwnd), w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
 }
 
@@ -587,10 +681,10 @@ unsafe fn preset_menu(target_name: &str, presets: &[config::Preset], current: &C
 }
 
 fn show_menu(hwnd: HWND) {
-    let Some((shown, capture, key, target_name, current)) = with_app(|a| {
+    let Some((shown, capture, key, target_name, current, update)) = with_app(|a| {
         let target = clamp_profile(a.menu_target, a.config.profiles.len());
         let name = target.and_then(|i| a.config.profiles.get(i)).map_or_else(|| "Standard".to_string(), |p| p.name.clone());
-        (a.user_shown, a.config.hide_from_capture, a.config.active_hotkey().to_string(), name, a.config.look(target).crosshair.clone())
+        (a.user_shown, a.config.hide_from_capture, a.config.active_hotkey().to_string(), name, a.config.look(target).crosshair.clone(), a.update_available.clone())
     }) else {
         return;
     };
@@ -600,6 +694,10 @@ fn show_menu(hwnd: HWND) {
     let checked = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     let command = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        if let Some(version) = &update {
+            let _ = AppendMenuW(menu, MF_STRING, MENU_UPDATE, &HSTRING::from(format!("Update auf v{version} herunterladen")));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, MENU_EDITOR, w!("Einstellungen öffnen"));
         if let Some(sub) = preset_menu(&target_name, &presets, &current) {
             let _ = AppendMenuW(menu, MF_STRING | MF_POPUP, sub.0 as usize, w!("Crosshair wählen"));
@@ -629,6 +727,7 @@ fn show_menu(hwnd: HWND) {
         MENU_CAPTURE => {
             with_app(App::toggle_capture);
         }
+        MENU_UPDATE => open_url(hwnd, update::RELEASES_URL),
         MENU_EDIT => open(hwnd, &config::path()),
         MENU_FOLDER => open(hwnd, &config::dir()),
         MENU_QUIT => unsafe {
@@ -649,14 +748,30 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         WM_TIMER if wparam.0 == TIMER_FULLSCREEN => {
             with_app(App::check_fullscreen);
         }
+        WM_TIMER if wparam.0 == TIMER_UPDATE => {
+            with_app(App::run_update_check);
+        }
         WM_TIMER if wparam.0 == TIMER_AIM => {
             with_app(App::check_aim);
         }
         WM_TRAY => match (lparam.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => spawn_editor(),
+            NIN_BALLOONUSERCLICK => {
+                if with_app(|a| std::mem::take(&mut a.update_balloon)) == Some(true) {
+                    open_url(hwnd, update::RELEASES_URL);
+                }
+            }
+            // The balloon went away unclicked (or another one replaced it): a later click on a
+            // different balloon must not open the release page.
+            NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => {
+                with_app(|a| a.update_balloon = false);
+            }
             WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
             _ => {}
         },
+        WM_UPDATE_FOUND => {
+            with_app(|a| a.on_update_found(wparam.0));
+        }
         WM_RELOAD => {
             with_app(|a| {
                 a.config_stamp = config_stamp();
@@ -675,6 +790,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         }
         WM_DESTROY => unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_AIM);
+            let _ = KillTimer(Some(hwnd), TIMER_UPDATE);
             PostQuitMessage(0);
         },
         m if m != 0 && m == TASKBAR_CREATED.get() => {

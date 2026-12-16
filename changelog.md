@@ -4,6 +4,7 @@
 
 ### Added
 - **Taste frei wählbar und abschaltbar:** Unter Optionen → Hotkey legt ein Klick auf die Taste und ein Tastendruck die neue Taste fest (auch mit Strg/Alt/Shift). Der Schalter „an“ schaltet Ein-/Ausblenden per Taste ganz ab.
+- **Update-Hinweis:** reticle fragt beim Start (nach 1 Minute) und danach täglich bei GitHub, ob es eine neuere Version gibt. Wenn ja, erscheint einmal pro Version eine Tray-Meldung und im Tray-Menü der Eintrag „Update auf vX.Y.Z herunterladen“, der die Release-Seite öffnet. Nichts wird automatisch installiert. Die Prüfung läuft in einem kurzen Hilfsprozess, der Hintergrundprozess bleibt unter 2 MB. Abschaltbar unter Optionen → Updates.
 
 ## v0.7.0
 
