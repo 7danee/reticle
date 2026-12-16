@@ -13,6 +13,8 @@ use crate::hotkey;
 pub struct Config {
     /// Hotkey that shows/hides the crosshair, e.g. "F8" or "Ctrl+Alt+H". Empty = none.
     pub toggle_hotkey: String,
+    /// Off keeps the key stored but registers no hotkey.
+    pub hotkey_enabled: bool,
     /// Monitor index (0-based, enumeration order). `null` = automatic: the monitor of the
     /// last game (profile match or window filling its monitor), otherwise the primary one.
     pub monitor: Option<usize>,
@@ -38,6 +40,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             toggle_hotkey: "F8".into(),
+            hotkey_enabled: true,
             monitor: None,
             offset_x: 0,
             offset_y: 0,
@@ -406,6 +409,11 @@ impl Config {
         Ok(())
     }
 
+    /// The show/hide hotkey to register; empty when switched off.
+    pub fn active_hotkey(&self) -> &str {
+        if self.hotkey_enabled { self.toggle_hotkey.trim() } else { "" }
+    }
+
     /// Index of the first profile whose program list matches `program` (a file name).
     pub fn match_profile(&self, program: &str) -> Option<usize> {
         self.profiles.iter().position(|p| p.programs.iter().any(|pat| wildcard_match(pat, program)))
@@ -701,6 +709,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.toggle_hotkey, "F9");
+        // Older configs have no switch: the hotkey stays on.
+        assert!(config.hotkey_enabled);
+        assert_eq!(config.active_hotkey(), "F9");
+        let off = parse(r#"{ "toggle_hotkey": "F9", "hotkey_enabled": false }"#).unwrap();
+        assert_eq!((off.toggle_hotkey.as_str(), off.active_hotkey()), ("F9", ""));
         let [Layer::Cross(cross), Layer::Dot(dot)] = config.crosshair.layers.as_slice() else {
             panic!("expected cross + dot, got {:?}", config.crosshair.layers);
         };

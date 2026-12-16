@@ -174,7 +174,7 @@ pub fn run() -> Result<()> {
     if let Some(e) = load_error {
         app.tray.notify("Config fehlerhaft", &format!("{e}\nStandard-Crosshair ist aktiv."), true);
     } else if first_start {
-        let key = match app.config.toggle_hotkey.trim() {
+        let key = match app.config.active_hotkey() {
             "" => String::new(),
             k => format!(" {k} blendet es ein und aus."),
         };
@@ -317,7 +317,7 @@ impl App {
         {
             self.tray.notify("Stream-Schutz nicht möglich", &e.message(), true);
         }
-        if previous.is_none_or(|p| p.toggle_hotkey != self.config.toggle_hotkey) {
+        if previous.is_none_or(|p| p.active_hotkey() != self.config.active_hotkey()) {
             self.register_hotkey();
         }
         self.update_aim_timer();
@@ -460,7 +460,7 @@ impl App {
                 let _ = UnregisterHotKey(Some(self.control), HOTKEY_TOGGLE);
                 self.hotkey_active = false;
             }
-            let Ok(Some(key)) = hotkey::parse(&self.config.toggle_hotkey) else {
+            let Ok(Some(key)) = hotkey::parse(self.config.active_hotkey()) else {
                 return;
             };
             let modifiers = HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT;
@@ -477,7 +477,7 @@ impl App {
 
     fn update_tray(&mut self) {
         let state = if self.user_shown { "sichtbar" } else { "ausgeblendet" };
-        let key = self.config.toggle_hotkey.trim();
+        let key = self.config.active_hotkey();
         let key = if key.is_empty() { String::new() } else { format!(" ({key})") };
         let tip = format!("reticle – {state}{key}\nProfil: {}", self.profile_name());
         let state = (self.user_shown, tip);
@@ -590,7 +590,7 @@ fn show_menu(hwnd: HWND) {
     let Some((shown, capture, key, target_name, current)) = with_app(|a| {
         let target = clamp_profile(a.menu_target, a.config.profiles.len());
         let name = target.and_then(|i| a.config.profiles.get(i)).map_or_else(|| "Standard".to_string(), |p| p.name.clone());
-        (a.user_shown, a.config.hide_from_capture, a.config.toggle_hotkey.trim().to_string(), name, a.config.look(target).crosshair.clone())
+        (a.user_shown, a.config.hide_from_capture, a.config.active_hotkey().to_string(), name, a.config.look(target).crosshair.clone())
     }) else {
         return;
     };

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Taste frei wählbar und abschaltbar:** Unter Optionen → Hotkey legt ein Klick auf die Taste und ein Tastendruck die neue Taste fest (auch mit Strg/Alt/Shift). Der Schalter „an“ schaltet Ein-/Ausblenden per Taste ganz ab.
+
 ## v0.7.0
 
 ### Added

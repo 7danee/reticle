@@ -134,7 +134,8 @@ struct Editor {
     own_stamp: Option<SystemTime>,
     last_check: Instant,
     message: Option<(String, bool)>,
-    hotkey_text: String,
+    /// The hotkey button waits for the next key press.
+    capturing_hotkey: bool,
     program_text: String,
     running: Vec<String>,
     monitors: Vec<Monitor>,
@@ -163,7 +164,7 @@ impl Editor {
     fn new(config: Config, load_error: Option<String>) -> Self {
         let message = load_error.map(|e| (format!("{e} Die nächste Änderung überschreibt die Datei."), true));
         Self {
-            hotkey_text: config.toggle_hotkey.clone(),
+            capturing_hotkey: false,
             saved: config.clone(),
             applied_theme: config.editor_theme,
             config,
@@ -252,7 +253,6 @@ impl Editor {
                 // Changed outside the editor (text editor, tray menu).
                 self.own_stamp = stamp;
                 if let Ok(c) = config::load() {
-                    self.hotkey_text = c.toggle_hotkey.clone();
                     self.saved = c.clone();
                     self.config = c;
                     self.select_profile(self.profile);
@@ -1092,19 +1092,42 @@ impl Editor {
         egui::Grid::new("options").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Hotkey");
             ui.vertical(|ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.hotkey_text).hint_text("z. B. F8").desired_width(140.0),
-                );
-                let valid = hotkey::parse(&self.hotkey_text);
-                // Only commit on Enter or leaving the field, so half-typed keys are never registered.
-                if response.lost_focus() && valid.is_ok() {
-                    self.config.toggle_hotkey = self.hotkey_text.trim().to_string();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.config.hotkey_enabled, "an").changed() {
+                        self.capturing_hotkey = false;
+                    }
+                    ui.add_enabled_ui(self.config.hotkey_enabled, |ui| {
+                        let key = self.config.toggle_hotkey.trim();
+                        let text = match (self.capturing_hotkey, key.is_empty()) {
+                            (true, _) => "Taste drücken …".to_string(),
+                            (false, true) => "keine Taste".to_string(),
+                            (false, false) => key.to_string(),
+                        };
+                        let button = ui
+                            .add(egui::Button::new(text).selected(self.capturing_hotkey).min_size(Vec2::new(110.0, 0.0)))
+                            .on_hover_text("Klicken, dann die neue Taste drücken");
+                        if button.clicked() {
+                            self.capturing_hotkey = !self.capturing_hotkey;
+                        }
+                    });
+                });
+                if self.capturing_hotkey {
+                    match capture_hotkey(ui) {
+                        Some(Ok(key)) => {
+                            self.config.toggle_hotkey = key;
+                            self.capturing_hotkey = false;
+                        }
+                        Some(Err(e)) => self.message = Some((format!("Diese Taste geht nicht: {e}"), true)),
+                        None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => self.capturing_hotkey = false,
+                        None => {}
+                    }
                 }
-                match valid {
-                    Err(e) => ui.label(RichText::new(e).size(10.5).color(p.danger)),
-                    Ok(_) if response.has_focus() => ui.label(RichText::new("Enter übernimmt").size(10.5).color(p.muted)),
-                    Ok(_) => ui.label(RichText::new("Crosshair ein/aus").size(10.5).color(p.muted)),
+                let hint = match (self.capturing_hotkey, self.config.hotkey_enabled) {
+                    (true, _) => "F-Tasten, Buchstaben, Zahlen, Einfg/Pos1/Bild; Esc bricht ab",
+                    (false, true) => "Crosshair ein/aus",
+                    (false, false) => "Ein/Aus per Taste ist abgeschaltet",
                 };
+                ui.label(RichText::new(hint).size(10.5).color(p.muted));
             });
             ui.end_row();
 
@@ -1456,4 +1479,43 @@ fn file_stem(name: &str) -> String {
         .collect::<Vec<_>>()
         .join("-");
     if stem.is_empty() { "crosshair".into() } else { format!("crosshair-{stem}") }
+}
+
+/// The next key press as hotkey text such as "Ctrl+F8", taken out of the input so no other
+/// widget sees it. Escape is left in place (it cancels). `None` while nothing was pressed.
+fn capture_hotkey(ui: &Ui) -> Option<Result<String, String>> {
+    ui.ctx().input_mut(|input| {
+        let pos = input.events.iter().position(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key != egui::Key::Escape)
+        })?;
+        let egui::Event::Key { key, modifiers, .. } = input.events.remove(pos) else { return None };
+        Some(hotkey_text(key, modifiers))
+    })
+}
+
+/// Hotkey text for a key with modifiers, checked against what the overlay can register.
+fn hotkey_text(key: egui::Key, modifiers: egui::Modifiers) -> Result<String, String> {
+    let mut text = String::new();
+    for (on, name) in [(modifiers.ctrl, "Ctrl+"), (modifiers.alt, "Alt+"), (modifiers.shift, "Shift+")] {
+        if on {
+            text.push_str(name);
+        }
+    }
+    text.push_str(key.name());
+    hotkey::parse(&text).map(|_| text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_text_from_keys() {
+        assert_eq!(hotkey_text(egui::Key::F8, egui::Modifiers::NONE).unwrap(), "F8");
+        let ctrl_shift = egui::Modifiers { ctrl: true, shift: true, ..egui::Modifiers::NONE };
+        assert_eq!(hotkey_text(egui::Key::H, ctrl_shift).unwrap(), "Ctrl+Shift+H");
+        assert_eq!(hotkey_text(egui::Key::Num5, egui::Modifiers::NONE).unwrap(), "5");
+        assert_eq!(hotkey_text(egui::Key::PageUp, egui::Modifiers::NONE).unwrap(), "PageUp");
+        assert!(hotkey_text(egui::Key::Space, egui::Modifiers::NONE).is_err());
+    }
 }
