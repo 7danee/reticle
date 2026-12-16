@@ -5,6 +5,12 @@
 ### Added
 - **Taste frei wählbar und abschaltbar:** Unter Optionen → Hotkey legt ein Klick auf die Taste und ein Tastendruck die neue Taste fest (auch mit Strg/Alt/Shift). Der Schalter „an“ schaltet Ein-/Ausblenden per Taste ganz ab.
 - **Update-Hinweis:** reticle fragt beim Start (nach 1 Minute) und danach täglich bei GitHub, ob es eine neuere Version gibt. Wenn ja, erscheint einmal pro Version eine Tray-Meldung und im Tray-Menü der Eintrag „Update auf vX.Y.Z herunterladen“, der die Release-Seite öffnet. Nichts wird automatisch installiert. Die Prüfung läuft in einem kurzen Hilfsprozess, der Hintergrundprozess bleibt unter 2 MB. Abschaltbar unter Optionen → Updates.
+- **Meine Crosshairs sperren:** Das Schloss-Symbol an einem gespeicherten Crosshair schützt es vor Überschreiben und Löschen (Umbenennen geht weiter). Ist das aktuelle Crosshair ein gesperrtes, zeigt der Reiter Form es nur an: alle Werte ausgegraut, keine Änderungen. Eine Vorlage, ein Code oder ein anderes gespeichertes Crosshair hebt das wieder auf.
+- **Code kopieren je Eintrag:** Jedes gespeicherte Crosshair hat ein Kopier-Symbol, das seinen Teilen-Code in die Zwischenablage legt, ohne es vorher übernehmen zu müssen.
+
+### Changed
+- **Profile entfernt:** Es gibt nur noch ein Crosshair für alles, an oder aus. Der Reiter Profil, die Profilauswahl oben und „nur in Spielen mit Profil“ sind weg; „Beim Zielen“ und der Versatz stehen jetzt unter Optionen. Alte Config-Dateien mit Profilen laden weiter (die Profile werden ignoriert). Monitor „Automatisch“ folgt weiter jedem Fenster, das den ganzen Bildschirm füllt.
+- **Neue Optik des Einstellungsfensters:** Kopfzeile mit Schalter, der das Overlay startet oder beendet, Vorschau mit kleinem Zoom-Regler, Reiter Form / Presets / Optionen als Textreiter und alle Einstellungen in abgerundeten Gruppen mit eigenen Reglern, Schaltern und Auswahlknöpfen. Meldungen erscheinen kurz unten im Fenster statt in einer festen Leiste. Hell/Dunkel steht unter Optionen → System, der Vorschau-Hintergrund unter Optionen → Anzeige.
 
 ## v0.7.0
 

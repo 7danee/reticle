@@ -16,15 +16,13 @@ pub struct Config {
     /// Off keeps the key stored but registers no hotkey.
     pub hotkey_enabled: bool,
     /// Monitor index (0-based, enumeration order). `null` = automatic: the monitor of the
-    /// last game (profile match or window filling its monitor), otherwise the primary one.
+    /// last game (a window filling its monitor), otherwise the primary one.
     pub monitor: Option<usize>,
     /// Shift in pixels from the screen center. Positive = right / down.
     pub offset_x: i32,
     pub offset_y: i32,
     /// Hide the overlay from screenshots, recordings and streams.
     pub hide_from_capture: bool,
-    /// Show the crosshair only while a program with a profile is in the foreground.
-    pub only_in_games: bool,
     /// Notify once per game when it runs in exclusive fullscreen, where overlays are hidden.
     pub warn_fullscreen: bool,
     /// Ask GitHub for a newer release at start and every 24 h (in a short-lived helper process).
@@ -32,12 +30,11 @@ pub struct Config {
     /// Version the user was already told about, e.g. "0.8.0". Empty = none.
     pub update_notified: String,
     pub editor_theme: Theme,
-    /// Behaviour of the default profile when aiming (right mouse button).
+    /// Behaviour when aiming (right mouse button).
     pub aim: AimMode,
-    /// Crosshair of the default profile ("Standard").
+    /// The one crosshair, used everywhere. Older files may still hold `profiles` and
+    /// `only_in_games`; serde skips those unknown fields.
     pub crosshair: Crosshair,
-    /// Game profiles. The first one whose program matches the foreground window wins.
-    pub profiles: Vec<Profile>,
 }
 
 impl Default for Config {
@@ -49,14 +46,12 @@ impl Default for Config {
             offset_x: 0,
             offset_y: 0,
             hide_from_capture: false,
-            only_in_games: false,
             warn_fullscreen: true,
             update_check: true,
             update_notified: String::new(),
             editor_theme: Theme::Dark,
             aim: AimMode::Off,
             crosshair: Crosshair::default(),
-            profiles: Vec::new(),
         }
     }
 }
@@ -76,83 +71,29 @@ pub enum AimMode {
 impl AimMode {
     pub const ALL: [AimMode; 3] = [AimMode::Off, AimMode::Hold, AimMode::Toggle];
 
+    /// Short label for the segmented control.
     pub fn label(self) -> &'static str {
         match self {
+            AimMode::Off => "Zeigen",
+            AimMode::Hold => "Halten",
+            AimMode::Toggle => "Klick",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
             AimMode::Off => "Immer zeigen",
-            AimMode::Hold => "Ausblenden, solange gehalten",
-            AimMode::Toggle => "Ein/aus je Klick",
+            AimMode::Hold => "Ausblenden, solange die rechte Maustaste gehalten wird",
+            AimMode::Toggle => "Jeder Rechtsklick blendet aus oder wieder ein",
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Profile {
-    pub name: String,
-    /// Program file names, case-insensitive; `*` and `?` work as wildcards.
-    pub programs: Vec<String>,
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub aim: AimMode,
-    pub crosshair: Crosshair,
-}
-
-impl Default for Profile {
-    fn default() -> Self {
-        Self {
-            name: "Neues Profil".into(),
-            programs: Vec::new(),
-            offset_x: 0,
-            offset_y: 0,
-            aim: AimMode::Off,
-            crosshair: Crosshair::default(),
-        }
-    }
-}
-
-/// Everything that can differ per profile, borrowed from the config.
+/// What the overlay draws, borrowed from the config.
 pub struct Look<'a> {
     pub crosshair: &'a Crosshair,
     pub offset: (i32, i32),
     pub aim: AimMode,
-}
-
-/// Known games for the "add profile" menu: (name, program patterns).
-pub const GAME_TEMPLATES: &[(&str, &[&str])] = &[
-    ("Counter-Strike 2", &["cs2.exe"]),
-    ("Valorant", &["VALORANT-Win64-Shipping.exe"]),
-    ("PUBG", &["TslGame.exe"]),
-    ("GTA V", &["GTA5.exe", "GTA5_Enhanced.exe"]),
-    ("FiveM", &["FiveM_*GTAProcess.exe"]),
-    ("ROB RUN", &[]),
-];
-
-/// Case-insensitive match with `*` (any run) and `?` (one character).
-pub fn wildcard_match(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.trim().to_lowercase().chars().collect();
-    let n: Vec<char> = name.to_lowercase().chars().collect();
-    let (mut pi, mut ni) = (0, 0);
-    let (mut star, mut mark) = (None, 0);
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = ni;
-            pi += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            mark += 1;
-            ni = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len() && !p.is_empty()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,9 +349,6 @@ impl Config {
     /// Checks everything that cannot be clamped silently. Returns a German message for the user.
     pub fn validate(&self) -> Result<(), String> {
         self.crosshair.validate()?;
-        for p in &self.profiles {
-            p.crosshair.validate().map_err(|e| format!("Profil \"{}\": {e}", p.name))?;
-        }
         hotkey::parse(&self.toggle_hotkey).map_err(|e| format!("Hotkey \"{}\": {e}", self.toggle_hotkey))?;
         Ok(())
     }
@@ -420,20 +358,10 @@ impl Config {
         if self.hotkey_enabled { self.toggle_hotkey.trim() } else { "" }
     }
 
-    /// Index of the first profile whose program list matches `program` (a file name).
-    pub fn match_profile(&self, program: &str) -> Option<usize> {
-        self.profiles.iter().position(|p| p.programs.iter().any(|pat| wildcard_match(pat, program)))
-    }
-
-    /// Settings of a profile, or of the default when `None` or out of range.
-    pub fn look(&self, profile: Option<usize>) -> Look<'_> {
-        let clamp = |x: i32, y: i32| {
-            (x.clamp(LIMIT_OFFSET.0, LIMIT_OFFSET.1), y.clamp(LIMIT_OFFSET.0, LIMIT_OFFSET.1))
-        };
-        match profile.and_then(|i| self.profiles.get(i)) {
-            Some(p) => Look { crosshair: &p.crosshair, offset: clamp(p.offset_x, p.offset_y), aim: p.aim },
-            None => Look { crosshair: &self.crosshair, offset: clamp(self.offset_x, self.offset_y), aim: self.aim },
-        }
+    /// Crosshair, offset (clamped) and aim mode for the overlay.
+    pub fn look(&self) -> Look<'_> {
+        let clamp = |v: i32| v.clamp(LIMIT_OFFSET.0, LIMIT_OFFSET.1);
+        Look { crosshair: &self.crosshair, offset: (clamp(self.offset_x), clamp(self.offset_y)), aim: self.aim }
     }
 }
 
@@ -545,6 +473,15 @@ impl Rgba {
 pub struct Preset {
     pub name: String,
     pub crosshair: Crosshair,
+    /// Locked presets cannot be overwritten or deleted, and the editor shows the crosshair
+    /// read-only while it equals one of them. Missing in files from before v0.8.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+/// The locked preset that `current` equals, if any.
+pub fn locked_preset<'a>(presets: &'a [Preset], current: &Crosshair) -> Option<&'a Preset> {
+    presets.iter().find(|p| p.locked && p.crosshair == *current)
 }
 
 pub fn dir() -> PathBuf {
@@ -625,47 +562,31 @@ pub fn builtin_presets() -> Vec<Preset> {
         color: color.into(),
         ..CrossLayer::default()
     };
-    vec![
-        Preset { name: "Klassisch".into(), crosshair: Crosshair::default() },
-        Preset {
-            name: "Dünn".into(),
-            crosshair: Crosshair { layers: vec![Layer::Cross(cross(1, 5, 2, "#00FFFF"))] },
-        },
-        Preset {
-            name: "Punkt".into(),
-            crosshair: Crosshair { layers: vec![Layer::Dot(DotLayer { size: 4, ..DotLayer::default() })] },
-        },
-        Preset {
-            name: "T-Form".into(),
-            crosshair: Crosshair {
-                layers: vec![Layer::Cross(CrossLayer { t_style: true, ..cross(2, 7, 2, "#FFFF00") })],
-            },
-        },
-        Preset {
-            name: "Kreis".into(),
-            crosshair: Crosshair {
-                layers: vec![
-                    Layer::Circle(CircleLayer { color: white.clone(), radius: 14, thickness: 2, ..CircleLayer::default() }),
-                    Layer::Dot(DotLayer { color: white.clone(), size: 2, ..DotLayer::default() }),
-                ],
-            },
-        },
-        Preset {
-            name: "Chevron".into(),
-            crosshair: Crosshair {
-                layers: vec![Layer::Chevron(ChevronLayer { color: "#FF3355".into(), ..ChevronLayer::default() })],
-            },
-        },
-        Preset {
-            name: "Kreuz + Punkt".into(),
-            crosshair: Crosshair {
-                layers: vec![
-                    Layer::Cross(cross(2, 5, 4, &white)),
-                    Layer::Dot(DotLayer { color: white.clone(), size: 2, ..DotLayer::default() }),
-                ],
-            },
-        },
-    ]
+    let presets: [(&str, Vec<Layer>); 7] = [
+        ("Klassisch", Crosshair::default().layers),
+        ("Dünn", vec![Layer::Cross(cross(1, 5, 2, "#00FFFF"))]),
+        ("Punkt", vec![Layer::Dot(DotLayer { size: 4, ..DotLayer::default() })]),
+        ("T-Form", vec![Layer::Cross(CrossLayer { t_style: true, ..cross(2, 7, 2, "#FFFF00") })]),
+        (
+            "Kreis",
+            vec![
+                Layer::Circle(CircleLayer { color: white.clone(), radius: 14, thickness: 2, ..CircleLayer::default() }),
+                Layer::Dot(DotLayer { color: white.clone(), size: 2, ..DotLayer::default() }),
+            ],
+        ),
+        ("Chevron", vec![Layer::Chevron(ChevronLayer { color: "#FF3355".into(), ..ChevronLayer::default() })]),
+        (
+            "Kreuz + Punkt",
+            vec![
+                Layer::Cross(cross(2, 5, 4, &white)),
+                Layer::Dot(DotLayer { color: white.clone(), size: 2, ..DotLayer::default() }),
+            ],
+        ),
+    ];
+    presets
+        .into_iter()
+        .map(|(name, layers)| Preset { name: name.into(), crosshair: Crosshair { layers }, locked: false })
+        .collect()
 }
 
 #[cfg(test)]
@@ -754,43 +675,56 @@ mod tests {
     }
 
     #[test]
-    fn wildcards() {
-        assert!(wildcard_match("cs2.exe", "CS2.EXE"));
-        assert!(wildcard_match("FiveM_*GTAProcess.exe", "FiveM_GTAProcess.exe"));
-        assert!(wildcard_match("FiveM_*GTAProcess.exe", "FiveM_b3258_GTAProcess.exe"));
-        assert!(wildcard_match("game?.exe", "game2.exe"));
-        assert!(!wildcard_match("game?.exe", "game.exe"));
-        assert!(!wildcard_match("cs2.exe", "cs2.exe.bak"));
-        assert!(!wildcard_match("", "cs2.exe"));
-        assert!(wildcard_match("*", "anything.exe"));
+    fn look_clamps_offset() {
+        let config = Config { offset_x: 3, offset_y: -9000, aim: AimMode::Hold, ..Config::default() };
+        let look = config.look();
+        assert_eq!((look.offset, look.aim), ((3, LIMIT_OFFSET.0), AimMode::Hold));
+        assert_eq!(look.crosshair, &config.crosshair);
     }
 
     #[test]
-    fn profiles_match_and_fall_back() {
-        let mut config = Config { offset_x: 3, ..Config::default() };
-        config.profiles.push(Profile {
-            name: "CS2".into(),
-            programs: vec!["cs2.exe".into()],
-            offset_y: -2,
-            aim: AimMode::Hold,
-            ..Profile::default()
-        });
-        config.profiles.push(Profile { name: "Alle".into(), programs: vec!["*".into()], ..Profile::default() });
-        assert_eq!(config.match_profile("cs2.exe"), Some(0));
-        assert_eq!(config.match_profile("notepad.exe"), Some(1));
-        let look = config.look(Some(0));
-        assert_eq!((look.offset, look.aim), ((0, -2), AimMode::Hold));
-        assert_eq!(config.look(None).offset, (3, 0));
-        assert_eq!(config.look(Some(9)).offset, (3, 0));
+    fn old_config_with_profiles_still_loads() {
+        let config = parse(
+            r##"{ "toggle_hotkey": "F9", "only_in_games": true, "offset_x": 4,
+                  "crosshair": { "layers": [ { "type": "dot", "color": "#FF0000" } ] },
+                  "profiles": [ { "name": "CS2", "programs": ["cs2.exe"], "offset_y": -2, "aim": "hold",
+                                  "crosshair": { "layers": [ { "type": "dot", "color": "x" } ] } } ] }"##,
+        )
+        .unwrap();
+        assert_eq!((config.toggle_hotkey.as_str(), config.offset_x, config.aim), ("F9", 4, AimMode::Off));
+        let [Layer::Dot(dot)] = config.crosshair.layers.as_slice() else { panic!() };
+        assert_eq!(dot.color, "#FF0000");
+        // Written back without the old fields.
         let text = serde_json::to_string(&config).unwrap();
-        assert_eq!(parse(&text).unwrap(), config);
+        assert!(!text.contains("profiles") && !text.contains("only_in_games"), "{text}");
     }
 
     #[test]
-    fn profile_errors_name_the_profile() {
-        let err = parse(r#"{ "profiles": [ { "name": "CS2", "crosshair": { "layers": [ { "type": "dot", "color": "x" } ] } } ] }"#)
-            .unwrap_err();
-        assert!(err.contains("CS2"), "{err}");
+    fn preset_without_locked_loads() {
+        let presets: Vec<Preset> =
+            serde_json::from_str(r#"[ { "name": "Alt", "crosshair": { "layers": [ { "type": "dot" } ] } } ]"#).unwrap();
+        assert_eq!((presets[0].name.as_str(), presets[0].locked), ("Alt", false));
+        let text = serde_json::to_string(&Preset { locked: true, ..presets[0].clone() }).unwrap();
+        assert!(serde_json::from_str::<Preset>(&text).unwrap().locked);
+    }
+
+    #[test]
+    fn finds_locked_preset() {
+        let dot = Crosshair { layers: vec![Layer::Dot(DotLayer::default())] };
+        let mut presets = vec![
+            Preset { name: "Kreuz".into(), crosshair: Crosshair::default(), locked: false },
+            Preset { name: "Punkt".into(), crosshair: dot.clone(), locked: true },
+        ];
+        assert_eq!(locked_preset(&presets, &dot).map(|p| p.name.as_str()), Some("Punkt"));
+        // Unlocked match, or no match at all: editable.
+        assert!(locked_preset(&presets, &Crosshair::default()).is_none());
+        let mut bigger = dot.clone();
+        if let Layer::Dot(d) = &mut bigger.layers[0] {
+            d.size += 1;
+        }
+        assert!(locked_preset(&presets, &bigger).is_none());
+        presets[1].locked = false;
+        assert!(locked_preset(&presets, &dot).is_none());
     }
 
     #[test]

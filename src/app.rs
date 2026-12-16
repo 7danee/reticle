@@ -1,10 +1,9 @@
-//! Background mode: hidden control window that owns tray, hotkey, profile switching and the
-//! overlay.
+//! Background mode: hidden control window that owns tray, hotkey and the overlay.
 //!
 //! Fully event driven. While idle the thread sleeps in `MsgWaitForMultipleObjects` and only
 //! wakes for: window messages (tray, hotkey, editor), a foreground window change, or a change
 //! in the config folder. The only timer is the right-button check, and it runs only while the
-//! active profile hides the crosshair when aiming.
+//! crosshair hides when aiming.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -100,13 +99,9 @@ struct App {
     /// Right button state at the last aim check (for toggle mode).
     aim_button: bool,
     aim_timer: bool,
-    /// Active game profile (`None` = Standard).
-    profile: Option<usize>,
     /// Last foreground program other than reticle itself.
     foreground: Option<String>,
-    /// Profile of the last program that is neither reticle nor the shell; target of the tray preset menu.
-    menu_target: Option<usize>,
-    /// reticle's own window (editor, tray menu) is in front: keep the last profile.
+    /// reticle's own window (editor, tray menu) is in front.
     own_in_front: bool,
     own_exe: String,
     tray_state: Option<(bool, String)>,
@@ -186,11 +181,9 @@ pub fn run() -> Result<()> {
         config_stamp: config_stamp(),
         hotkey_active: false,
         user_shown: true,
-        menu_target: None,
         aim_hidden: false,
         aim_button: false,
         aim_timer: false,
-        profile: None,
         foreground: None,
         own_in_front: false,
         own_exe: process::own_exe().unwrap_or_default().to_lowercase(),
@@ -299,13 +292,7 @@ fn config_stamp() -> Option<SystemTime> {
 
 impl App {
     fn look(&self) -> Look<'_> {
-        self.config.look(self.profile)
-    }
-
-    fn profile_name(&self) -> String {
-        self.profile
-            .and_then(|i| self.config.profiles.get(i))
-            .map_or_else(|| "Standard".to_string(), |p| p.name.clone())
+        self.config.look()
     }
 
     /// Renders the active look and moves the overlay into place.
@@ -326,9 +313,9 @@ impl App {
         }
     }
 
-    /// Shown unless hidden by hotkey, by "only in games", or while aiming.
+    /// Shown unless hidden by hotkey (aiming is checked separately).
     fn wanted(&self) -> bool {
-        self.user_shown && (!self.config.only_in_games || self.profile.is_some())
+        self.user_shown
     }
 
     fn sync_visibility(&mut self) {
@@ -341,12 +328,6 @@ impl App {
     /// Applies the config. Hotkey and capture flag are only touched when they changed
     /// compared to `previous`, so live edits from the editor stay cheap.
     fn apply(&mut self, previous: Option<&Config>) {
-        let profile = self.foreground.as_deref().and_then(|exe| self.config.match_profile(exe));
-        if profile != self.profile {
-            self.profile = profile;
-            self.aim_hidden = false;
-        }
-        self.menu_target = clamp_profile(self.menu_target, self.config.profiles.len());
         self.render_overlay();
         if previous.is_none_or(|p| p.hide_from_capture != self.config.hide_from_capture)
             && let Err(e) = self.overlay.set_capture_excluded(self.config.hide_from_capture)
@@ -367,19 +348,9 @@ impl App {
         let exe = process::exe_of_window(hwnd);
         self.own_in_front = exe.as_ref().is_some_and(|e| e.to_lowercase() == self.own_exe);
         if !self.own_in_front {
-            let profile = exe.as_deref().and_then(|e| self.config.match_profile(e));
-            if exe.as_deref().is_some_and(|e| !e.eq_ignore_ascii_case("explorer.exe")) {
-                self.menu_target = profile;
-            }
-            let moved = self.follow_game_monitor(hwnd, profile.is_some(), exe.as_deref());
+            let moved = self.follow_game_monitor(hwnd, exe.as_deref());
             self.foreground = exe;
-            let switched = profile != self.profile;
-            if switched {
-                self.profile = profile;
-                self.aim_hidden = false;
-                self.update_tray();
-            }
-            if switched || moved {
+            if moved {
                 self.render_overlay();
             }
             self.schedule_fullscreen_check();
@@ -390,17 +361,17 @@ impl App {
         self.overlay.raise();
     }
 
-    /// With automatic monitor choice the crosshair moves to the monitor of a game: a program
-    /// with a profile, or any window that fills its whole monitor (borderless or fullscreen).
+    /// With automatic monitor choice the crosshair moves to the monitor of a game: any window
+    /// that fills its whole monitor (borderless or fullscreen).
     /// Other windows (browser on the second screen, desktop) leave it where it is.
     /// Returns true if the monitor changed.
-    fn follow_game_monitor(&mut self, hwnd: HWND, has_profile: bool, exe: Option<&str>) -> bool {
+    fn follow_game_monitor(&mut self, hwnd: HWND, exe: Option<&str>) -> bool {
         if self.config.monitor.is_some() {
             return false;
         }
         let Some(monitor) = overlay::monitor_of_window(hwnd) else { return false };
         let shell = exe.is_some_and(|e| e.eq_ignore_ascii_case("explorer.exe"));
-        let game = has_profile || (!shell && overlay::fills_monitor(hwnd, &monitor));
+        let game = !shell && overlay::fills_monitor(hwnd, &monitor);
         if !game || self.game_monitor == Some(monitor) {
             return false;
         }
@@ -517,7 +488,7 @@ impl App {
         let state = if self.user_shown { "sichtbar" } else { "ausgeblendet" };
         let key = self.config.active_hotkey();
         let key = if key.is_empty() { String::new() } else { format!(" ({key})") };
-        let tip = format!("reticle – {state}{key}\nProfil: {}", self.profile_name());
+        let tip = format!("reticle – {state}{key}");
         let state = (self.user_shown, tip);
         if self.tray_state.as_ref() != Some(&state) {
             self.tray.set_state(state.0, &state.1);
@@ -555,13 +526,10 @@ impl App {
         }
     }
 
-    /// Sets the crosshair of the menu target profile (or Standard) and saves it.
+    /// Sets the crosshair and saves it.
     fn apply_preset(&mut self, crosshair: Crosshair) {
         let previous = self.config.clone();
-        match self.menu_target.and_then(|i| self.config.profiles.get_mut(i)) {
-            Some(p) => p.crosshair = crosshair,
-            None => self.config.crosshair = crosshair,
-        }
+        self.config.crosshair = crosshair;
         if let Err(e) = config::save(&self.config) {
             self.tray.notify("Speichern fehlgeschlagen", &e, true);
         }
@@ -657,18 +625,10 @@ fn menu_label(name: &str) -> String {
     short.replace('&', "&&")
 }
 
-/// Drops a profile index that no longer exists.
-fn clamp_profile(profile: Option<usize>, len: usize) -> Option<usize> {
-    profile.filter(|&i| i < len)
-}
-
-/// Submenu with the saved crosshairs. `current` is the crosshair of the target profile.
-unsafe fn preset_menu(target_name: &str, presets: &[config::Preset], current: &Crosshair) -> Option<windows::Win32::UI::WindowsAndMessaging::HMENU> {
+/// Submenu with the saved crosshairs. `current` is the active crosshair.
+unsafe fn preset_menu(presets: &[config::Preset], current: &Crosshair) -> Option<windows::Win32::UI::WindowsAndMessaging::HMENU> {
     unsafe {
         let sub = CreatePopupMenu().ok()?;
-        let title = format!("für Profil: {}", menu_label(target_name));
-        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &HSTRING::from(title));
-        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
         if presets.is_empty() {
             let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("Noch keine gespeichert"));
         }
@@ -681,10 +641,8 @@ unsafe fn preset_menu(target_name: &str, presets: &[config::Preset], current: &C
 }
 
 fn show_menu(hwnd: HWND) {
-    let Some((shown, capture, key, target_name, current, update)) = with_app(|a| {
-        let target = clamp_profile(a.menu_target, a.config.profiles.len());
-        let name = target.and_then(|i| a.config.profiles.get(i)).map_or_else(|| "Standard".to_string(), |p| p.name.clone());
-        (a.user_shown, a.config.hide_from_capture, a.config.active_hotkey().to_string(), name, a.config.look(target).crosshair.clone(), a.update_available.clone())
+    let Some((shown, capture, key, current, update)) = with_app(|a| {
+        (a.user_shown, a.config.hide_from_capture, a.config.active_hotkey().to_string(), a.config.crosshair.clone(), a.update_available.clone())
     }) else {
         return;
     };
@@ -699,7 +657,7 @@ fn show_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
         let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, MENU_EDITOR, w!("Einstellungen öffnen"));
-        if let Some(sub) = preset_menu(&target_name, &presets, &current) {
+        if let Some(sub) = preset_menu(&presets, &current) {
             let _ = AppendMenuW(menu, MF_STRING | MF_POPUP, sub.0 as usize, w!("Crosshair wählen"));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -821,12 +779,5 @@ mod tests {
         assert_eq!(label.chars().count(), 40);
         assert!(label.ends_with('…'));
         assert_eq!(menu_label("kurz"), "kurz");
-    }
-
-    #[test]
-    fn clamp_profile_drops_stale_index() {
-        assert_eq!(clamp_profile(Some(1), 2), Some(1));
-        assert_eq!(clamp_profile(Some(2), 2), None);
-        assert_eq!(clamp_profile(None, 2), None);
     }
 }
