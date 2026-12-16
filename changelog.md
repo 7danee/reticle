@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.8.0
 
 ### Added
-- **Taste frei wählbar und abschaltbar:** Unter Optionen → Hotkey legt ein Klick auf die Taste und ein Tastendruck die neue Taste fest (auch mit Strg/Alt/Shift). Der Schalter „an“ schaltet Ein-/Ausblenden per Taste ganz ab.
-- **Update-Hinweis:** reticle fragt beim Start (nach 1 Minute) und danach täglich bei GitHub, ob es eine neuere Version gibt. Wenn ja, erscheint einmal pro Version eine Tray-Meldung und im Tray-Menü der Eintrag „Update auf vX.Y.Z herunterladen“, der die Release-Seite öffnet. Nichts wird automatisch installiert. Die Prüfung läuft in einem kurzen Hilfsprozess, der Hintergrundprozess bleibt unter 2 MB. Abschaltbar unter Optionen → Updates.
+- **Taste frei wählbar und abschaltbar:** Unter Optionen → Steuerung → Ein/Aus-Taste legt ein Klick auf die Taste und ein Tastendruck die neue Taste fest (auch mit Strg/Alt/Shift). Der Schalter daneben schaltet Ein-/Ausblenden per Taste ganz ab.
+- **Update-Hinweis:** reticle fragt beim Start (nach 1 Minute) und danach täglich bei GitHub, ob es eine neuere Version gibt. Wenn ja, erscheint einmal pro Version eine Tray-Meldung und im Tray-Menü der Eintrag „Update auf vX.Y.Z herunterladen“, der die Release-Seite öffnet. Nichts wird automatisch installiert. Die Prüfung läuft in einem kurzen Hilfsprozess, der Hintergrundprozess bleibt unter 2 MB. Abschaltbar unter Optionen → System → Nach Updates suchen.
 - **Meine Crosshairs sperren:** Das Schloss-Symbol an einem gespeicherten Crosshair schützt es vor Überschreiben und Löschen (Umbenennen geht weiter). Ist das aktuelle Crosshair ein gesperrtes, zeigt der Reiter Form es nur an: alle Werte ausgegraut, keine Änderungen. Eine Vorlage, ein Code oder ein anderes gespeichertes Crosshair hebt das wieder auf.
 - **Code kopieren je Eintrag:** Jedes gespeicherte Crosshair hat ein Kopier-Symbol, das seinen Teilen-Code in die Zwischenablage legt, ohne es vorher übernehmen zu müssen.
 - **Farbe auf alle Ebenen:** Neben der Farbe einer Ebene überträgt ein Knopf die Farbe auf alle Ebenen; die Durchsichtigkeit jeder Ebene bleibt.
