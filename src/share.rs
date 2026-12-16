@@ -6,7 +6,8 @@
 //!   documented by the MIT-licensed csgo-sharecode project.
 //! - Valorant: `0;P;c;5;…` key/value list, primary crosshair only.
 //!
-//! Game codes describe sizes for a reference resolution; they are scaled to `screen_height`.
+//! Counter-Strike codes describe sizes for a reference resolution; they are scaled to
+//! `screen_height`. Valorant sizes are raw screen pixels and stay as they are.
 
 use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
@@ -57,7 +58,7 @@ pub fn decode(code: &str, screen_height: u32) -> Result<(Crosshair, Source), Str
         return decode_counter_strike(&code, height).map(|c| (c, Source::CounterStrike));
     }
     if code.contains(';') {
-        return decode_valorant(&code, height).map(|c| (c, Source::Valorant));
+        return decode_valorant(&code).map(|c| (c, Source::Valorant));
     }
     Err("Unbekannter Code. Erlaubt sind reticle-, Counter-Strike- und Valorant-Codes.".into())
 }
@@ -233,12 +234,19 @@ impl CsCrosshair {
 const VALORANT_COLORS: [&str; 8] =
     ["#FFFFFF", "#00FF00", "#7FFF00", "#DFFF00", "#FFFF00", "#00FFFF", "#FF00FF", "#FF0000"];
 
-fn decode_valorant(code: &str, height: f32) -> Result<Crosshair, String> {
+/// Extra offset of a line group while "firing error" is on and not overridden (`m;1`):
+/// at rest the lines sit this many pixels further out.
+const VALORANT_FIRING_OFFSET: f32 = 4.0;
+
+/// Valorant sizes are raw screen pixels at any resolution, so nothing is scaled here.
+/// Geometry (offset = empty pixels between centre and line, length per arm, outline as a ring
+/// around each box, square dot) matches reticle's own `cross_boxes` / `dot_box`.
+fn decode_valorant(code: &str) -> Result<Crosshair, String> {
     let invalid = || "Ungültiger Valorant-Code.".to_string();
     let tokens: Vec<&str> = code.split(';').filter(|t| !t.is_empty()).collect();
     let mut values: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     let mut section = "";
-    // The first token is a format version ("0"), not a key.
+    // The first token is the "general" category ("0"), not a key.
     let mut i = 1;
     while i < tokens.len() {
         match tokens[i] {
@@ -262,12 +270,17 @@ fn decode_valorant(code: &str, height: f32) -> Result<Crosshair, String> {
     let flag = |key: &str, default: bool| values.get(key).map_or(default, |v| *v == "1");
 
     let base = match num("c", 0.0) as usize {
-        8 => values.get("u").and_then(|u| Rgba::parse(&format!("#{u}"))).ok_or_else(invalid)?,
+        // Custom color "RRGGBBAA": the game uses only RGB, opacity comes from the "a" keys.
+        8 => values
+            .get("u")
+            .and_then(|u| u.get(..6))
+            .and_then(|u| Rgba::parse(&format!("#{u}")))
+            .ok_or_else(invalid)?,
         i => Rgba::parse(VALORANT_COLORS.get(i).copied().unwrap_or("#FFFFFF")).expect("valid preset"),
     };
-    let alpha = |opacity: f32| Rgba { a: (base.a as f32 * opacity.clamp(0.0, 1.0)).round() as u8, ..base }.to_hex();
-    let k = height / 1080.0;
-    let px = |v: f32, limit: (u32, u32)| ((v * k).round().max(limit.0 as f32) as u32).min(limit.1);
+    let alpha = |opacity: f32| Rgba { a: (255.0 * opacity.clamp(0.0, 1.0)).round() as u8, ..base }.to_hex();
+    let px = |v: f32, limit: (u32, u32)| (v.round().max(limit.0 as f32) as u32).min(limit.1);
+    let firing_offset = !flag("m", false);
     let outline = if flag("h", true) {
         let opacity = num("o", 0.5).clamp(0.0, 1.0);
         Outline {
@@ -279,39 +292,59 @@ fn decode_valorant(code: &str, height: f32) -> Result<Crosshair, String> {
         Outline::default()
     };
 
+    // Valorant paints inner lines, then the dot, then outer lines; each arm gets its outline right
+    // after its fill, so a later outline covers earlier fills. reticle reproduces that with one
+    // layer per arm pair in the same order: horizontal arms, then vertical arms (bottom to top).
+    // Line opacity 0 with outline on is a hollow frame, so it is kept.
+    let visible = |opacity: f32| opacity > 0.0 || outline.enabled;
     let mut layers = Vec::new();
-    // Outer lines (prefix 1) sit below the inner lines (prefix 0).
-    for (prefix, show, thickness, length, offset, opacity) in
-        [("1", true, 2.0, 2.0, 10.0, 0.35), ("0", true, 2.0, 6.0, 3.0, 0.8)]
+    // Defaults per line group: (prefix, thickness, length, vertical length, offset, opacity).
+    for (prefix, thickness, length, vertical, offset, opacity) in
+        [("0", 2.0, 6.0, 6.0, 3.0, 0.8), ("1", 2.0, 2.0, 2.0, 10.0, 0.35)]
     {
+        if prefix == "1" && flag("d", false) {
+            let opacity = num("a", 1.0);
+            if visible(opacity) {
+                layers.push(Layer::Dot(DotLayer {
+                    visible: true,
+                    color: alpha(opacity),
+                    size: px(num("z", 2.0), LIMIT_DOT),
+                    outline: outline.clone(),
+                }));
+            }
+        }
         let key = |k: &str| format!("{prefix}{k}");
         let opacity = num(&key("a"), opacity);
-        let horizontal = num(&key("l"), length);
-        let length = px(horizontal, (0, LIMIT_LENGTH.1));
+        let thickness = num(&key("t"), thickness).round();
+        let horizontal = px(num(&key("l"), length), (0, LIMIT_LENGTH.1));
         // "g;1" unlinks the vertical length, which then comes from "v".
-        let vertical_length =
-            flag(&key("g"), false).then(|| px(num(&key("v"), horizontal), (0, LIMIT_LENGTH.1)));
-        if !flag(&key("b"), show) || opacity <= 0.0 || (length == 0 && vertical_length.unwrap_or(0) == 0) {
+        let vertical =
+            if flag(&key("g"), false) { px(num(&key("v"), vertical), (0, LIMIT_LENGTH.1)) } else { horizontal };
+        let mut offset = num(&key("o"), offset);
+        if firing_offset && flag(&key("f"), true) {
+            offset += VALORANT_FIRING_OFFSET;
+        }
+        if !flag(&key("b"), true) || !visible(opacity) || thickness <= 0.0 {
             continue;
         }
-        layers.push(Layer::Cross(CrossLayer {
-            visible: true,
-            color: alpha(opacity),
-            thickness: px(num(&key("t"), thickness), LIMIT_THICKNESS),
-            length,
-            vertical_length,
-            gap: ((num(&key("o"), offset) * k).round() as i32).clamp(LIMIT_GAP.0, LIMIT_GAP.1),
-            t_style: false,
-            outline: outline.clone(),
-        }));
-    }
-    if flag("d", false) {
-        layers.push(Layer::Dot(DotLayer {
-            visible: true,
-            color: alpha(num("a", 1.0)),
-            size: px(num("z", 2.0), LIMIT_DOT),
-            outline,
-        }));
+        let arms = |length: u32, vertical_length: u32| {
+            Layer::Cross(CrossLayer {
+                visible: true,
+                color: alpha(opacity),
+                thickness: px(thickness, LIMIT_THICKNESS),
+                length,
+                vertical_length: Some(vertical_length),
+                gap: (offset.round() as i32).clamp(LIMIT_GAP.0, LIMIT_GAP.1),
+                t_style: false,
+                outline: outline.clone(),
+            })
+        };
+        if horizontal > 0 {
+            layers.push(arms(horizontal, 0));
+        }
+        if vertical > 0 {
+            layers.push(arms(0, vertical));
+        }
     }
     if layers.is_empty() {
         return Err("Der Valorant-Code beschreibt ein unsichtbares Crosshair.".into());
@@ -473,31 +506,115 @@ mod tests {
 
     #[test]
     fn valorant_separate_vertical_length() {
+        // One layer for the horizontal arms, one for the vertical arms.
         let (c, _) = decode("0;P;h;0;0l;4;0v;9;0g;1;0o;2;1b;0", 1080).unwrap();
-        let x = cross(&c);
-        assert_eq!((x.length, x.vertical_length, x.vertical()), (4, Some(9), 9));
+        assert_eq!(lengths(&c), [(4, 0), (0, 9)]);
         // Without "g;1" the "v" value is ignored.
         let (c, _) = decode("0;P;h;0;0l;4;0v;9;1b;0", 1080).unwrap();
-        assert_eq!(cross(&c).vertical_length, None);
+        assert_eq!(lengths(&c), [(4, 0), (0, 4)]);
+    }
+
+    /// (horizontal, vertical) length of every cross layer, bottom to top.
+    fn lengths(c: &Crosshair) -> Vec<(u32, u32)> {
+        c.layers.iter().filter_map(|l| if let Layer::Cross(x) = l { Some((x.length, x.vertical())) } else { None }).collect()
     }
 
     #[test]
     fn valorant_lines_and_defaults() {
-        // Inner lines only, custom color, outline off, sizes scaled from 1080p to 1440p.
+        // Inner lines only, custom color, outline off. Raw pixels: 1440p changes nothing.
         let (c, _) = decode("0;s;1;P;c;8;u;FF8800FF;h;0;0l;6;0o;3;0a;1;0f;0;1b;0;A;c;1", 1440).unwrap();
-        let [Layer::Cross(x)] = c.layers.as_slice() else { panic!("{:?}", c.layers) };
-        assert_eq!((x.color.as_str(), x.length, x.gap, x.thickness), ("#FF8800", 8, 4, 3));
+        let [Layer::Cross(x), Layer::Cross(_)] = c.layers.as_slice() else { panic!("{:?}", c.layers) };
+        assert_eq!((x.color.as_str(), x.length, x.gap, x.thickness), ("#FF8800", 6, 3, 2));
         assert!(!x.outline.enabled);
-        // Plain "0;P" uses Valorant's defaults: outer + inner lines, half-transparent outline.
+        // Plain "0;P" uses Valorant's defaults: inner lines below outer lines, half-transparent
+        // outline, firing error on, so both groups sit 4 px further out at rest.
         let (c, _) = decode("0;P", 1080).unwrap();
-        assert_eq!(c.layers.len(), 2);
-        assert_eq!(cross(&c).outline.color, "#00000080");
+        let [Layer::Cross(inner), Layer::Cross(_), Layer::Cross(outer), Layer::Cross(_)] = c.layers.as_slice() else {
+            panic!("{:?}", c.layers)
+        };
+        assert_eq!((outer.length, outer.gap, outer.thickness, outer.color.as_str()), (2, 14, 2, "#FFFFFF59"));
+        assert_eq!((inner.length, inner.gap, inner.thickness, inner.color.as_str()), (6, 7, 2, "#FFFFFFCC"));
+        assert_eq!((inner.outline.color.as_str(), inner.outline.thickness), ("#00000080", 1));
+        assert_eq!(lengths(&c), [(6, 0), (0, 6), (2, 0), (0, 2)]);
+        // The dot sits between inner and outer lines.
+        let (c, _) = decode("0;P;d;1", 1080).unwrap();
+        assert!(matches!(c.layers[2], Layer::Dot(_)));
         assert!(decode("0;P;0b;0;1b;0", 1080).is_err());
+        // Opacity 0 with outline on is a hollow frame and stays.
+        let (c, _) = decode("0;P;0a;0;1b;0", 1080).unwrap();
+        assert_eq!(c.layers.len(), 2);
+    }
+
+    #[test]
+    fn valorant_firing_error_offset() {
+        // "m;1" uses the plain offset even with firing error on.
+        let (c, _) = decode("0;P;m;1;0o;2;1b;0", 1080).unwrap();
+        assert_eq!(cross(&c).gap, 2);
+        let (c, _) = decode("0;P;0o;2;0f;0;1b;0", 1080).unwrap();
+        assert_eq!(cross(&c).gap, 2);
+        let (c, _) = decode("0;P;0o;2;1b;0", 1080).unwrap();
+        assert_eq!(cross(&c).gap, 6);
+    }
+
+    #[test]
+    fn valorant_color_alpha_and_zero_thickness() {
+        // The alpha digits of a custom color are ignored; only the "a" opacity counts.
+        let (c, _) = decode("0;P;c;8;u;00FF0080;0a;1;0f;0;1b;0", 1080).unwrap();
+        assert_eq!(cross(&c).color, "#00FF00");
+        // "u" only counts for color 8.
+        let (c, _) = decode("0;P;c;7;u;00FF00FF;0a;1;0f;0;1b;0", 1080).unwrap();
+        assert_eq!(cross(&c).color, "#FF0000");
+        // Thickness 0 hides the line group.
+        assert!(decode("0;P;0t;0;1b;0", 1080).is_err());
+        // Separate vertical length without "v" falls back to the game default (6).
+        let (c, _) = decode("0;P;0l;3;0g;1;1b;0", 1080).unwrap();
+        assert_eq!(lengths(&c), [(3, 0), (0, 6)]);
     }
 
     #[test]
     fn unknown_text_is_rejected() {
         assert!(decode("hello", 1080).is_err());
         assert!(decode("", 1080).is_err());
+    }
+
+    /// Rendered crosshair cropped to its painted area: `W` light, `#` dark, `.` empty.
+    fn ascii(c: &Crosshair) -> Vec<String> {
+        let p = crate::render::render(c);
+        let at = |x: u32, y: u32| p.pixel(x, y).expect("inside");
+        let painted: Vec<(u32, u32)> =
+            (0..p.height()).flat_map(|y| (0..p.width()).map(move |x| (x, y))).filter(|&(x, y)| at(x, y).alpha() > 0).collect();
+        let (x0, x1) = (painted.iter().map(|q| q.0).min().unwrap(), painted.iter().map(|q| q.0).max().unwrap());
+        let (y0, y1) = (painted.iter().map(|q| q.1).min().unwrap(), painted.iter().map(|q| q.1).max().unwrap());
+        (y0..=y1)
+            .map(|y| {
+                (x0..=x1)
+                    .map(|x| match at(x, y) {
+                        px if px.alpha() == 0 => '.',
+                        px if px.red() > 128 => 'W',
+                        _ => '#',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn valorant_matches_vcrdb_pixels() {
+        // vcrdb.net crosshair 5003 ("f0rsaken new"), grid read from vcrdb's own preview image:
+        // the outer lines and their outlines cover the thick inner pieces.
+        let code = "0;P;o;1;0t;3;0l;1;0v;0;0g;1;0o;0;0a;1;0f;0;1t;1;1l;4;1g;1;1o;0;1a;1;1m;0;1f;0";
+        let (c, _) = decode(code, 1440).unwrap();
+        assert_eq!(
+            ascii(&c),
+            [
+                "....###....",
+                "...##W##...",
+                "#####W#####",
+                "#WWW###WWW#",
+                "#####W#####",
+                "...##W##...",
+                "....###....",
+            ]
+        );
     }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Meine Crosshairs:** Im Reiter Presets stehen deine gespeicherten Crosshairs als Liste: Klick übernimmt, mit Symbolen überschreiben, umbenennen und löschen (mit Rückfrage). Das gerade aktive ist hervorgehoben. Die mitgelieferten Presets stehen darunter unter „Vorlagen“.
+- **Tray-Menü „Crosshair wählen“:** Ein gespeichertes Crosshair direkt aus dem Tray für das Profil des zuletzt benutzten Spiels (oder Standard) setzen.
+
+### Fixed
+- **Valorant-Import 1:1:** Größen bleiben echte Bildschirmpixel (vorher auf die Bildhöhe umgerechnet), Linien mit Feuerfehler sitzen wie im Spiel 4 px weiter außen, Deckkraft aus eigenen Farben wird ignoriert wie im Spiel, und die Zeichenreihenfolge (innere Linien, Punkt, äußere Linien; Umrisse decken spätere Arme) entspricht dem Spiel. Gegen die Vorschau von vcrdb.net pixelgenau geprüft.
+
 ## v0.6.0
 
 ### Added

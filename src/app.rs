@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetForegroundWindow, KillTimer, MF_CHECKED, MF_DEFAULT, MF_SEPARATOR,
+    EVENT_SYSTEM_FOREGROUND, GetCursorPos, GetForegroundWindow, KillTimer, MF_CHECKED, MF_DEFAULT, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::config::{self, AimMode, Config, Look};
+use crate::config::{self, AimMode, Config, Crosshair, Look};
 use crate::hotkey;
 use crate::overlay::{self, Overlay};
 use crate::process;
@@ -61,6 +61,8 @@ const MENU_CAPTURE: usize = 3;
 const MENU_EDIT: usize = 4;
 const MENU_FOLDER: usize = 5;
 const MENU_QUIT: usize = 6;
+/// Items of the "Crosshair wählen" submenu: `MENU_PRESET_BASE` + index in presets.json.
+const MENU_PRESET_BASE: usize = 100;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -90,6 +92,8 @@ struct App {
     profile: Option<usize>,
     /// Last foreground program other than reticle itself.
     foreground: Option<String>,
+    /// Profile of the last program that is neither reticle nor the shell; target of the tray preset menu.
+    menu_target: Option<usize>,
     /// reticle's own window (editor, tray menu) is in front: keep the last profile.
     own_in_front: bool,
     own_exe: String,
@@ -149,6 +153,7 @@ pub fn run() -> Result<()> {
         config_stamp: config_stamp(),
         hotkey_active: false,
         user_shown: true,
+        menu_target: None,
         aim_hidden: false,
         aim_button: false,
         aim_timer: false,
@@ -304,6 +309,7 @@ impl App {
             self.profile = profile;
             self.aim_hidden = false;
         }
+        self.menu_target = clamp_profile(self.menu_target, self.config.profiles.len());
         self.render_overlay();
         if previous.is_none_or(|p| p.hide_from_capture != self.config.hide_from_capture)
             && let Err(e) = self.overlay.set_capture_excluded(self.config.hide_from_capture)
@@ -324,6 +330,9 @@ impl App {
         self.own_in_front = exe.as_ref().is_some_and(|e| e.to_lowercase() == self.own_exe);
         if !self.own_in_front {
             let profile = exe.as_deref().and_then(|e| self.config.match_profile(e));
+            if exe.as_deref().is_some_and(|e| !e.eq_ignore_ascii_case("explorer.exe")) {
+                self.menu_target = profile;
+            }
             let moved = self.follow_game_monitor(hwnd, profile.is_some(), exe.as_deref());
             self.foreground = exe;
             let switched = profile != self.profile;
@@ -508,6 +517,20 @@ impl App {
         }
     }
 
+    /// Sets the crosshair of the menu target profile (or Standard) and saves it.
+    fn apply_preset(&mut self, crosshair: Crosshair) {
+        let previous = self.config.clone();
+        match self.menu_target.and_then(|i| self.config.profiles.get_mut(i)) {
+            Some(p) => p.crosshair = crosshair,
+            None => self.config.crosshair = crosshair,
+        }
+        if let Err(e) = config::save(&self.config) {
+            self.tray.notify("Speichern fehlgeschlagen", &e, true);
+        }
+        self.config_stamp = config_stamp();
+        self.apply(Some(&previous));
+    }
+
     fn toggle_capture(&mut self) {
         let previous = self.config.clone();
         self.config.hide_from_capture = !self.config.hide_from_capture;
@@ -530,17 +553,57 @@ fn open(hwnd: HWND, target: &std::path::Path) {
     }
 }
 
+/// Menu text: Win32 reads `&` as a mnemonic marker, so it is doubled; long names are cut.
+fn menu_label(name: &str) -> String {
+    let short = if name.chars().count() > 40 {
+        format!("{}…", name.chars().take(39).collect::<String>())
+    } else {
+        name.to_string()
+    };
+    short.replace('&', "&&")
+}
+
+/// Drops a profile index that no longer exists.
+fn clamp_profile(profile: Option<usize>, len: usize) -> Option<usize> {
+    profile.filter(|&i| i < len)
+}
+
+/// Submenu with the saved crosshairs. `current` is the crosshair of the target profile.
+unsafe fn preset_menu(target_name: &str, presets: &[config::Preset], current: &Crosshair) -> Option<windows::Win32::UI::WindowsAndMessaging::HMENU> {
+    unsafe {
+        let sub = CreatePopupMenu().ok()?;
+        let title = format!("für Profil: {}", menu_label(target_name));
+        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &HSTRING::from(title));
+        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+        if presets.is_empty() {
+            let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("Noch keine gespeichert"));
+        }
+        for (i, preset) in presets.iter().enumerate() {
+            let flags = if preset.crosshair == *current { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(sub, flags, MENU_PRESET_BASE + i, &HSTRING::from(menu_label(&preset.name)));
+        }
+        Some(sub)
+    }
+}
+
 fn show_menu(hwnd: HWND) {
-    let Some((shown, capture, key)) =
-        with_app(|a| (a.user_shown, a.config.hide_from_capture, a.config.toggle_hotkey.trim().to_string()))
-    else {
+    let Some((shown, capture, key, target_name, current)) = with_app(|a| {
+        let target = clamp_profile(a.menu_target, a.config.profiles.len());
+        let name = target.and_then(|i| a.config.profiles.get(i)).map_or_else(|| "Standard".to_string(), |p| p.name.clone());
+        (a.user_shown, a.config.hide_from_capture, a.config.toggle_hotkey.trim().to_string(), name, a.config.look(target).crosshair.clone())
+    }) else {
         return;
     };
+    // Read now and dropped with the menu: nothing stays in memory while idle.
+    let presets = config::load_presets();
     let toggle_label = if key.is_empty() { "Crosshair anzeigen".to_string() } else { format!("Crosshair anzeigen\t{key}") };
     let checked = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     let command = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, MENU_EDITOR, w!("Einstellungen öffnen"));
+        if let Some(sub) = preset_menu(&target_name, &presets, &current) {
+            let _ = AppendMenuW(menu, MF_STRING | MF_POPUP, sub.0 as usize, w!("Crosshair wählen"));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, checked(shown), MENU_TOGGLE, &HSTRING::from(toggle_label));
         let _ = AppendMenuW(menu, checked(capture), MENU_CAPTURE, w!("Im Stream verstecken"));
@@ -571,6 +634,12 @@ fn show_menu(hwnd: HWND) {
         MENU_QUIT => unsafe {
             let _ = DestroyWindow(hwnd);
         },
+        id if id >= MENU_PRESET_BASE => {
+            if let Some(preset) = presets.get(id - MENU_PRESET_BASE) {
+                let crosshair = preset.crosshair.clone();
+                with_app(|a| a.apply_preset(crosshair));
+            }
+        }
         _ => {}
     }
 }
@@ -622,4 +691,26 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
 
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     with_app(|a| a.on_foreground(hwnd));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_label_escapes_and_truncates() {
+        assert_eq!(menu_label("Tom & Jerry"), "Tom && Jerry");
+        let long = "x".repeat(60);
+        let label = menu_label(&long);
+        assert_eq!(label.chars().count(), 40);
+        assert!(label.ends_with('…'));
+        assert_eq!(menu_label("kurz"), "kurz");
+    }
+
+    #[test]
+    fn clamp_profile_drops_stale_index() {
+        assert_eq!(clamp_profile(Some(1), 2), Some(1));
+        assert_eq!(clamp_profile(Some(2), 2), None);
+        assert_eq!(clamp_profile(None, 2), None);
+    }
 }

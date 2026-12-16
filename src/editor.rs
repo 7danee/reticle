@@ -35,6 +35,8 @@ pub const WINDOW_TITLE: &str = "reticle – Einstellungen";
 /// Minimum time between two config writes while dragging a slider.
 const SAVE_INTERVAL: Duration = Duration::from_millis(40);
 const THUMB: f32 = 40.0;
+const ROW_THUMB: f32 = 26.0;
+const ROW_HEIGHT: f32 = 32.0;
 const PREVIEW_HEIGHT: f32 = 150.0;
 
 pub fn run() -> eframe::Result {
@@ -148,6 +150,11 @@ struct Editor {
     builtin: Vec<Preset>,
     thumbs: Vec<TextureHandle>,
     preset_name: String,
+    /// Own preset being renamed (index, text); the flag asks for focus on the first frame.
+    rename: Option<(usize, String)>,
+    rename_focus: bool,
+    /// Own preset waiting for the second click on delete.
+    confirm_delete: Option<usize>,
     share_text: String,
     applied_theme: Theme,
 }
@@ -183,6 +190,9 @@ impl Editor {
             builtin: config::builtin_presets(),
             thumbs: Vec::new(),
             preset_name: String::new(),
+            rename: None,
+            rename_focus: false,
+            confirm_delete: None,
             share_text: String::new(),
         }
     }
@@ -678,33 +688,10 @@ impl Editor {
     fn presets_tab(&mut self, ui: &mut Ui) {
         let p = self.palette();
         ui.label(
-            RichText::new(format!("Klick übernimmt ins Profil „{}“. Rechtsklick löscht eigene.", self.profile_name()))
-                .size(11.0)
-                .color(p.muted),
+            RichText::new(format!("Klick übernimmt ins Profil „{}“.", self.profile_name())).size(11.0).color(p.muted),
         );
-        let mut apply: Option<Crosshair> = None;
-        let mut delete: Option<usize> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            let builtin = self.builtin.len();
-            for (i, preset) in self.builtin.iter().chain(self.presets.iter()).enumerate() {
-                let Some(tex) = self.thumbs.get(i) else { continue };
-                let own = i >= builtin;
-                let response = preset_tile(ui, &p, tex, &preset.name, own);
-                if response.clicked() {
-                    apply = Some(preset.crosshair.clone());
-                }
-                if own {
-                    response.context_menu(|ui| {
-                        if ui.button(format!("{}  Löschen", theme::I_TRASH)).clicked() {
-                            delete = Some(i - builtin);
-                            ui.close();
-                        }
-                    });
-                }
-            }
-        });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        ui.label(RichText::new("Meine Crosshairs").font(FontId::new(12.5, heading())));
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.preset_name).hint_text("Name für aktuelles Crosshair").desired_width(190.0),
@@ -720,6 +707,148 @@ impl Editor {
                 }
                 self.persist_presets();
                 self.preset_name.clear();
+            }
+        });
+        ui.add_space(4.0);
+
+        let current = self.crosshair().clone();
+        let mut apply: Option<Crosshair> = None;
+        let mut overwrite: Option<usize> = None;
+        let mut start_rename: Option<usize> = None;
+        let mut delete: Option<usize> = None;
+        let mut commit_rename = false;
+        let mut cancel_rename = false;
+        let mut trash_clicked = false;
+        if self.presets.is_empty() {
+            ui.label(RichText::new("Noch nichts gespeichert. Gib oben einen Namen ein.").size(11.0).color(p.muted));
+        }
+        let builtin = self.builtin.len();
+        for (i, preset) in self.presets.iter().enumerate() {
+            let active = preset.crosshair == current;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+            let hovered = ui.rect_contains_pointer(rect);
+            if active {
+                ui.painter().rect_filled(rect, CornerRadius::same(6), p.accent_dim);
+                ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+            } else if hovered {
+                ui.painter().rect_filled(rect, CornerRadius::same(6), p.panel_hi);
+            }
+            let thumb_rect =
+                Rect::from_min_size(rect.min + Vec2::new(4.0, (ROW_HEIGHT - ROW_THUMB) / 2.0), Vec2::splat(ROW_THUMB));
+            if let Some(tex) = self.thumbs.get(builtin + i) {
+                small_thumb(ui.painter(), &p, tex, thumb_rect);
+            }
+            let buttons_w = 3.0 * 18.0 + 4.0;
+            let name_rect = Rect::from_min_max(
+                Pos2::new(thumb_rect.right() + 8.0, rect.top()),
+                Pos2::new(rect.right() - buttons_w, rect.bottom()),
+            );
+            let renaming = self.rename.as_ref().is_some_and(|(idx, _)| *idx == i);
+            if renaming {
+                let focus = std::mem::take(&mut self.rename_focus);
+                if let Some((_, text)) = self.rename.as_mut() {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new().max_rect(name_rect).layout(Layout::left_to_right(Align::Center)),
+                    );
+                    let edit = child.add(egui::TextEdit::singleline(text).desired_width(name_rect.width()));
+                    if focus {
+                        edit.request_focus();
+                    }
+                    if edit.lost_focus() {
+                        if child.input(|inp| inp.key_pressed(egui::Key::Escape)) {
+                            cancel_rename = true;
+                        } else {
+                            commit_rename = true;
+                        }
+                    }
+                }
+            } else {
+                // Only thumbnail and name react to clicks; the buttons keep their own area.
+                let click_rect = Rect::from_min_max(rect.min, Pos2::new(name_rect.right(), rect.bottom()));
+                let response = ui.interact(click_rect, ui.scope_id().with(("own-preset", i)), Sense::click());
+                let color = if response.hovered() || active { p.text } else { p.muted };
+                ui.painter().text(
+                    Pos2::new(name_rect.left(), rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    truncate(&preset.name, 22),
+                    FontId::proportional(12.0),
+                    color,
+                );
+                if response.clicked() {
+                    apply = Some(preset.crosshair.clone());
+                }
+                response.on_hover_text(&preset.name);
+            }
+            let button_rect = Rect::from_min_max(Pos2::new(rect.right() - buttons_w, rect.top()), rect.max);
+            let mut child = ui.new_child(
+                egui::UiBuilder::new().max_rect(button_rect).layout(Layout::left_to_right(Align::Center)),
+            );
+            child.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+            if icon_button(&mut child, theme::I_SAVE, p.muted).on_hover_text("Mit aktuellem überschreiben").clicked() {
+                overwrite = Some(i);
+            }
+            if icon_button(&mut child, theme::I_PEN, p.muted).on_hover_text("Umbenennen").clicked() {
+                start_rename = Some(i);
+            }
+            let confirming = self.confirm_delete == Some(i);
+            let (icon, color, hint) = if confirming {
+                (theme::I_CHECK, p.danger, "Wirklich löschen?")
+            } else {
+                (theme::I_TRASH, p.muted, "Löschen")
+            };
+            if icon_button(&mut child, icon, color).on_hover_text(hint).clicked() {
+                trash_clicked = true;
+                if confirming {
+                    delete = Some(i);
+                } else {
+                    self.confirm_delete = Some(i);
+                }
+            }
+        }
+        if !trash_clicked && ui.input(|i| i.pointer.primary_clicked()) {
+            self.confirm_delete = None;
+        }
+
+        if let Some(i) = overwrite {
+            self.presets[i].crosshair = current;
+            self.persist_presets();
+            self.message = Some((format!("„{}“ überschrieben.", self.presets[i].name), false));
+        }
+        if let Some(i) = start_rename {
+            self.rename = Some((i, self.presets[i].name.clone()));
+            self.rename_focus = true;
+            self.confirm_delete = None;
+        }
+        if cancel_rename {
+            self.rename = None;
+        } else if commit_rename && let Some((i, text)) = self.rename.take() {
+            let name = text.trim().to_string();
+            if name.is_empty() {
+                self.message = Some(("Der Name darf nicht leer sein.".into(), true));
+            } else if self.presets.iter().enumerate().any(|(j, p)| j != i && p.name == name) {
+                self.message = Some((format!("„{name}“ gibt es schon."), true));
+            } else if self.presets.get(i).is_some_and(|p| p.name != name) {
+                self.presets[i].name = name;
+                self.persist_presets();
+            }
+        }
+        if let Some(i) = delete {
+            self.presets.remove(i);
+            self.confirm_delete = None;
+            self.rename = None;
+            self.persist_presets();
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(RichText::new("Vorlagen").font(FontId::new(12.5, heading())));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for (i, preset) in self.builtin.iter().enumerate() {
+                let Some(tex) = self.thumbs.get(i) else { continue };
+                if preset_tile(ui, &p, tex, &preset.name).clicked() {
+                    apply = Some(preset.crosshair.clone());
+                }
             }
         });
 
@@ -765,16 +894,12 @@ impl Editor {
             }
         });
         ui.label(
-            RichText::new("Spiel-Codes werden auf deine Bildschirmhöhe umgerechnet.").size(10.5).color(p.muted),
+            RichText::new("CS-Codes werden auf deine Bildhöhe umgerechnet, Valorant bleibt pixelgenau.").size(10.5).color(p.muted),
         );
 
         if let Some(crosshair) = apply {
             *self.crosshair_mut() = crosshair;
             self.selected = self.crosshair().layers.len().saturating_sub(1);
-        }
-        if let Some(i) = delete {
-            self.presets.remove(i);
-            self.persist_presets();
         }
     }
 
@@ -790,7 +915,9 @@ impl Editor {
                 *self.crosshair_mut() = crosshair;
                 self.selected = self.crosshair().layers.len().saturating_sub(1);
                 self.share_text.clear();
-                let scaled = if source == share::Source::Reticle { String::new() } else { format!(", für {height} px Bildhöhe") };
+                // Only Counter-Strike codes are scaled; Valorant sizes are screen pixels already.
+                let scaled =
+                    if source == share::Source::CounterStrike { format!(", für {height} px Bildhöhe") } else { String::new() };
                 self.message = Some((format!("{}-Crosshair übernommen{scaled}.", source.label()), false));
             }
             Err(e) => self.message = Some((e, true)),
@@ -1101,7 +1228,7 @@ fn icon_button(ui: &mut Ui, icon: &str, color: Color32) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(icon).size(10.5).color(color)).frame(false).min_size(Vec2::new(16.0, 16.0)))
 }
 
-fn preset_tile(ui: &mut Ui, p: &Palette, tex: &TextureHandle, name: &str, own: bool) -> egui::Response {
+fn preset_tile(ui: &mut Ui, p: &Palette, tex: &TextureHandle, name: &str) -> egui::Response {
     let ppp = ui.ctx().pixels_per_point();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(THUMB + 10.0, THUMB + 16.0), Sense::click());
     let tile = Rect::from_min_size(rect.min + Vec2::new(5.0, 0.0), Vec2::splat(THUMB));
@@ -1122,10 +1249,6 @@ fn preset_tile(ui: &mut Ui, p: &Palette, tex: &TextureHandle, name: &str, own: b
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
-    if own {
-        // Marks presets the user saved.
-        painter.circle_filled(tile.right_top() + Vec2::new(-5.0, 5.0), 2.5, p.accent);
-    }
     painter.text(
         Pos2::new(tile.center().x, tile.bottom() + 2.0),
         egui::Align2::CENTER_TOP,
@@ -1134,6 +1257,23 @@ fn preset_tile(ui: &mut Ui, p: &Palette, tex: &TextureHandle, name: &str, own: b
         if hovered { p.text } else { p.muted },
     );
     response.on_hover_text(name)
+}
+
+/// Small thumbnail for the list of own crosshairs.
+fn small_thumb(painter: &egui::Painter, p: &Palette, tex: &TextureHandle, rect: Rect) {
+    let ppp = painter.ctx().pixels_per_point();
+    painter.rect_filled(rect, CornerRadius::same(4), Backdrop::Dark.color());
+    painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    let px = tex.size()[0] as f32;
+    let room = (ROW_THUMB - 4.0) * ppp;
+    let scale = if px <= room { (room / px).floor().max(1.0) } else { room / px };
+    let side = px * scale / ppp;
+    painter.image(
+        tex.id(),
+        Rect::from_center_size(rect.center(), Vec2::splat(side)),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 fn draw_backdrop(painter: &egui::Painter, rect: Rect, b: Backdrop, tile: f32) {

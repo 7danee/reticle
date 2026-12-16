@@ -33,6 +33,7 @@ pub const I_XMARK: &str = "\u{f00d}";
 pub const I_COPY: &str = "\u{f0c5}";
 pub const I_CHECK: &str = "\u{f00c}";
 pub const I_PASTE: &str = "\u{f0ea}";
+pub const I_PEN: &str = "\u{f303}";
 
 #[derive(Clone, Copy)]
 pub struct Palette {
