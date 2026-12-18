@@ -944,7 +944,12 @@ impl Editor {
                 ui.painter().rect_filled(item, CornerRadius::same(6), p.hover);
             }
             let thumb = Rect::from_min_size(Pos2::new(r.left(), cy - THUMB / 2.0), Vec2::splat(THUMB));
-            if let Some(tex) = self.thumbs.get(builtin + i) {
+            if has_image(&preset.crosshair) {
+                // A picture does not read at 22 px: show what it is instead.
+                ui.painter().rect_filled(thumb, CornerRadius::same(5), p.stage);
+                let color = if active { p.accent } else { p.muted };
+                ui.painter().text(thumb.center(), Align2::CENTER_CENTER, theme::I_IMAGE, FontId::proportional(10.0), color);
+            } else if let Some(tex) = self.thumbs.get(builtin + i) {
                 small_thumb(ui.painter(), &p, tex, thumb);
             }
             let name_rect = Rect::from_min_max(
@@ -1874,6 +1879,11 @@ fn slots_width(n: usize) -> f32 {
 fn slot(r: Rect, n: usize, j: usize) -> Rect {
     let right = r.right() - (n - 1 - j) as f32 * (ACT_W + GAP);
     Rect::from_min_max(Pos2::new(right - ACT_W, r.top()), Pos2::new(right, r.bottom()))
+}
+
+/// True when the crosshair contains a picture layer (PNG/SVG).
+fn has_image(crosshair: &Crosshair) -> bool {
+    crosshair.layers.iter().any(|l| matches!(l, Layer::Image(_)))
 }
 
 /// Thumbnail for the list of own crosshairs.
