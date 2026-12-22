@@ -12,3 +12,6 @@
 /tools/
 /.claude/
 /mock/
+# project brain stays local
+/docs/brain/
+/CLAUDE.md.bak

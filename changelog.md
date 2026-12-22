@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.1
 
 ### Changed
 - **Bild-Symbol in Meine Crosshairs:** Enthält ein gespeichertes Crosshair eine Bild-Ebene (PNG/SVG), zeigt die Liste statt der winzigen Vorschau ein Bild-Symbol.
